@@ -155,6 +155,10 @@ struct tsm_screen {
 	bool sel_active;
 	struct selection_pos sel_start;
 	struct selection_pos sel_end;
+
+	/* cell-damage notification (for cell-anchored overlay graphics) */
+	tsm_screen_damage_cb damage_cb;
+	void *damage_data;
 };
 
 void screen_cell_init(struct tsm_screen *con, struct cell *cell);

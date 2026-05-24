@@ -406,6 +406,14 @@ static void screen_write(struct tsm_screen *con, unsigned int x,
 	}
 }
 
+static inline void screen_damage(struct tsm_screen *con, unsigned int x,
+				 unsigned int y, unsigned int width,
+				 unsigned int height)
+{
+	if (con->damage_cb && width && height)
+		con->damage_cb(con, x, y, width, height, con->damage_data);
+}
+
 static void screen_erase_region(struct tsm_screen *con,
 				 unsigned int x_from,
 				 unsigned int y_from,
@@ -423,6 +431,20 @@ static void screen_erase_region(struct tsm_screen *con,
 		y_to = con->size_y - 1;
 	if (x_to >= con->size_x)
 		x_to = con->size_x - 1;
+
+	/*
+	 * Notify cell-anchored overlays that this region was cleared. A
+	 * multi-line erase blanks full rows between the first and last line,
+	 * so report the column span conservatively as the whole width.
+	 */
+	if (con->damage_cb) {
+		if (y_from != y_to)
+			screen_damage(con, 0, y_from, con->size_x,
+				      y_to - y_from + 1);
+		else if (x_from <= x_to)
+			screen_damage(con, x_from, y_from,
+				      x_to - x_from + 1, 1);
+	}
 
 	for ( ; y_from <= y_to; ++y_from) {
 		line = con->lines[y_from];
@@ -950,6 +972,30 @@ unsigned int tsm_screen_sb_get_line_count(struct tsm_screen *con)
 	return con->sb.count;
 }
 
+SHL_EXPORT
+uint64_t tsm_screen_get_sb_total(struct tsm_screen *con)
+{
+	if (!con)
+		return 0;
+
+	/* Monotonic count of lines that have ever scrolled off the top into the
+	 * scrollback buffer. Acts as the absolute index of the first visible
+	 * line, letting consumers anchor overlays (e.g. graphics) to the buffer
+	 * so they track scrolling. */
+	return con->sb.last_id;
+}
+
+SHL_EXPORT
+void tsm_screen_set_damage_cb(struct tsm_screen *con,
+			      tsm_screen_damage_cb damage_cb, void *data)
+{
+	if (!con)
+		return;
+
+	con->damage_cb = damage_cb;
+	con->damage_data = data;
+}
+
 unsigned int tsm_screen_sb_get_line_pos(struct tsm_screen *con)
 {
 	if (!con) {
@@ -1152,6 +1198,7 @@ void tsm_screen_write(struct tsm_screen *con, tsm_symbol_t ch,
 	}
 
 	screen_write(con, con->cursor_x, con->cursor_y, ch, len, attr);
+	screen_damage(con, con->cursor_x, con->cursor_y, len, 1);
 	move_cursor(con, con->cursor_x + len, con->cursor_y);
 }
 

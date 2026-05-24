@@ -117,6 +117,10 @@ enum parser_action {
 /* max length of an OSC code */
 #define OSC_MAX_LEN 128
 
+/* upper bound on buffered DCS payload (e.g. sixel image data); guards against
+ * unbounded memory use from malicious or runaway sequences */
+#define DCS_MAX_LEN (8 * 1024 * 1024)
+
 /* terminal flags */
 #define FLAG_CURSOR_KEY_MODE			0x00000001 /* DEC cursor key mode */
 #define FLAG_KEYPAD_APPLICATION_MODE		0x00000002 /* DEC keypad application mode; TODO: toggle on numlock? */
@@ -169,6 +173,16 @@ struct tsm_vte {
 	void *osc_data;
 	unsigned int osc_len;
 	char osc_arg[OSC_MAX_LEN];
+
+	tsm_vte_dcs_cb dcs_cb;
+	void *dcs_data;
+	uint32_t dcs_selector;
+	char *dcs_buf;
+	size_t dcs_len;
+	size_t dcs_size;
+
+	tsm_vte_clear_cb clear_cb;
+	void *clear_data;
 
 	tsm_vte_mouse_cb mouse_cb;
 	void *mouse_data;
@@ -560,6 +574,7 @@ void tsm_vte_unref(struct tsm_vte *vte)
 	tsm_screen_unref(vte->con);
 	tsm_utf8_mach_free(vte->mach);
 	free(vte->custom_palette_storage);
+	free(vte->dcs_buf);
 	free(vte);
 }
 
@@ -571,6 +586,26 @@ void tsm_vte_set_osc_cb(struct tsm_vte *vte, tsm_vte_osc_cb osc_cb, void *osc_da
 
 	vte->osc_cb = osc_cb;
 	vte->osc_data = osc_data;
+}
+
+SHL_EXPORT
+void tsm_vte_set_dcs_cb(struct tsm_vte *vte, tsm_vte_dcs_cb dcs_cb, void *dcs_data)
+{
+	if (!vte)
+		return;
+
+	vte->dcs_cb = dcs_cb;
+	vte->dcs_data = dcs_data;
+}
+
+SHL_EXPORT
+void tsm_vte_set_clear_cb(struct tsm_vte *vte, tsm_vte_clear_cb clear_cb, void *clear_data)
+{
+	if (!vte)
+		return;
+
+	vte->clear_cb = clear_cb;
+	vte->clear_data = clear_data;
 }
 
 SHL_EXPORT
@@ -886,11 +921,14 @@ void tsm_vte_hard_reset(struct tsm_vte *vte)
 	tsm_screen_erase_screen(vte->con, false);
 	tsm_screen_clear_sb(vte->con);
 	tsm_screen_move_to(vte->con, 0, 0);
+
+	if (vte->clear_cb)
+		vte->clear_cb(vte, vte->clear_data);
 }
 
 static void send_primary_da(struct tsm_vte *vte)
 {
-	const static char str[] = "\e[?60;1;6;9;15c";
+	const static char str[] = "\e[?60;1;4;6;9;15c";
 	vte_write(vte, str, sizeof(str) - 1);
 }
 
@@ -1967,9 +2005,13 @@ static void do_csi(struct tsm_vte *vte, uint32_t data)
 		else if (vte->csi_argv[0] == 1)
 			tsm_screen_erase_screen_to_cursor(vte->con,
 							      protect);
-		else if (vte->csi_argv[0] == 2)
+		else if (vte->csi_argv[0] == 2) {
 			tsm_screen_erase_screen(vte->con, protect);
-		else
+			/* full erase (e.g. clear / Ctrl-L): notify so overlays
+			 * anchored to the cleared screen can be dropped */
+			if (vte->clear_cb)
+				vte->clear_cb(vte, vte->clear_data);
+		} else
 			llog_debug(vte, "unknown parameter to CSI-J: %d",
 				   vte->csi_argv[0]);
 		break;
@@ -2276,6 +2318,58 @@ static void do_osc_end(struct tsm_vte *vte, uint32_t val) {
 	vte->osc_cb(vte, vte->osc_arg, vte->osc_len, vte->osc_data);
 }
 
+/* Begin a DCS passthrough sequence. \data is the final/selector byte that
+ * triggered the transition into STATE_DCS_PASS (e.g. 'q' for sixel). The
+ * sequence parameters have already been collected into vte->csi_argv. */
+static void do_dcs_start(struct tsm_vte *vte, uint32_t data)
+{
+	vte->dcs_selector = data;
+	vte->dcs_len = 0;
+}
+
+/* Append one byte of DCS passthrough data to the dynamic buffer. */
+static void do_dcs_collect(struct tsm_vte *vte, uint32_t data)
+{
+	if (!vte->dcs_cb)
+		return;
+	if (vte->dcs_len >= DCS_MAX_LEN)
+		return;
+
+	if (vte->dcs_len + 1 > vte->dcs_size) {
+		size_t nsize = vte->dcs_size ? vte->dcs_size * 2 : 4096;
+		char *nbuf;
+
+		if (nsize > DCS_MAX_LEN)
+			nsize = DCS_MAX_LEN;
+		nbuf = realloc(vte->dcs_buf, nsize);
+		if (!nbuf)
+			return;
+		vte->dcs_buf = nbuf;
+		vte->dcs_size = nsize;
+	}
+
+	vte->dcs_buf[vte->dcs_len++] = (char)data;
+}
+
+/* Finish a DCS passthrough sequence and hand the payload to the consumer. */
+static void do_dcs_end(struct tsm_vte *vte)
+{
+	unsigned int n_params;
+
+	if (!vte->dcs_cb)
+		return;
+
+	/* csi_argc holds the highest parameter index, not the count. A bare
+	 * sequence (no parameters) leaves argc == 0 and argv[0] == -1. */
+	if (vte->csi_argc > 0 || vte->csi_argv[0] >= 0)
+		n_params = vte->csi_argc + 1;
+	else
+		n_params = 0;
+
+	vte->dcs_cb(vte, vte->dcs_selector, vte->csi_argv, n_params,
+		    vte->dcs_buf, vte->dcs_len, vte->dcs_data);
+}
+
 /* perform parser action */
 static void do_action(struct tsm_vte *vte, uint32_t data, int action)
 {
@@ -2311,10 +2405,13 @@ static void do_action(struct tsm_vte *vte, uint32_t data, int action)
 			do_csi(vte, data);
 			break;
 		case ACTION_DCS_START:
+			do_dcs_start(vte, data);
 			break;
 		case ACTION_DCS_COLLECT:
+			do_dcs_collect(vte, data);
 			break;
 		case ACTION_DCS_END:
+			do_dcs_end(vte);
 			break;
 		case ACTION_OSC_START:
 			do_clear(vte);

@@ -148,3 +148,11 @@ global:
 	tsm_vte_set_bell_cb;
 	tsm_vte_set_led_cb;
 } LIBTSM_4_4;
+
+LIBTSM_4_6 {
+global:
+	tsm_vte_set_dcs_cb;
+	tsm_vte_set_clear_cb;
+	tsm_screen_get_sb_total;
+	tsm_screen_set_damage_cb;
+} LIBTSM_4_5;

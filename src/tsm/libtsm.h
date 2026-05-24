@@ -203,6 +203,20 @@ void tsm_screen_sb_page_down(struct tsm_screen *con, unsigned int num);
 void tsm_screen_sb_reset(struct tsm_screen *con);
 unsigned int tsm_screen_sb_get_line_count(struct tsm_screen *con);
 unsigned int tsm_screen_sb_get_line_pos(struct tsm_screen *con);
+uint64_t tsm_screen_get_sb_total(struct tsm_screen *con);
+
+/*
+ * Cell-damage notification. Fired whenever a rectangular region of cells is
+ * written or erased, in screen (viewport) coordinates: columns [x, x+width),
+ * rows [y, y+height). Lets overlay graphics anchored to cells know when their
+ * cells have been overwritten so they can be dropped. The region is an
+ * over-approximation (it may be larger than the cells actually changed).
+ */
+typedef void (*tsm_screen_damage_cb) (struct tsm_screen *con, unsigned int x,
+				      unsigned int y, unsigned int width,
+				      unsigned int height, void *data);
+void tsm_screen_set_damage_cb(struct tsm_screen *con,
+			      tsm_screen_damage_cb damage_cb, void *data);
 
 void tsm_screen_set_def_attr(struct tsm_screen *con,
 			     const struct tsm_screen_attr *attr);
@@ -413,6 +427,33 @@ typedef void (*tsm_vte_osc_cb) (struct tsm_vte *vte,
 				  size_t len,
 				  void *data);
 
+/**
+ * Device Control String callback.
+ *
+ * Invoked when a DCS passthrough sequence terminates (e.g. sixel graphics,
+ * introduced by `ESC P ... q ... ST`). @selector is the final/selector byte
+ * that started the data portion (0x71 == 'q' for sixel). @params/@n_params are
+ * the numeric parameters collected before the selector. @data/@len is the raw
+ * payload between the selector and the string terminator; it is owned by the
+ * vte and only valid for the duration of the callback.
+ */
+typedef void (*tsm_vte_dcs_cb) (struct tsm_vte *vte,
+				  uint32_t selector,
+				  const int *params,
+				  unsigned int n_params,
+				  const char *data,
+				  size_t len,
+				  void *cb_data);
+
+/**
+ * Screen-clear callback.
+ *
+ * Invoked when the entire screen is erased (CSI 2 J, e.g. the `clear` command
+ * or Ctrl-L) or on a hard reset (RIS). Lets consumers drop overlays such as
+ * graphics that were anchored to the now-cleared screen.
+ */
+typedef void (*tsm_vte_clear_cb) (struct tsm_vte *vte, void *data);
+
 typedef void (*tsm_vte_mouse_cb) (struct tsm_vte *vte,
 				  enum tsm_mouse_track_mode track_mode,
 				  bool track_pixels,
@@ -438,6 +479,8 @@ void tsm_vte_ref(struct tsm_vte *vte);
 void tsm_vte_unref(struct tsm_vte *vte);
 
 void tsm_vte_set_osc_cb(struct tsm_vte *vte, tsm_vte_osc_cb osc_cb, void *osc_data);
+void tsm_vte_set_dcs_cb(struct tsm_vte *vte, tsm_vte_dcs_cb dcs_cb, void *dcs_data);
+void tsm_vte_set_clear_cb(struct tsm_vte *vte, tsm_vte_clear_cb clear_cb, void *clear_data);
 void tsm_vte_set_mouse_cb(struct tsm_vte *vte, tsm_vte_mouse_cb mouse_cb, void *mouse_data);
 void tsm_vte_set_bell_cb(struct tsm_vte *vte, tsm_vte_bell_cb bell_cb, void *bell_data);
 void tsm_vte_set_led_cb(struct tsm_vte *vte, tsm_vte_led_cb led_cb, void *led_data);
