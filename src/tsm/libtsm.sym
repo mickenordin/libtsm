@@ -155,4 +155,5 @@ global:
 	tsm_vte_set_clear_cb;
 	tsm_screen_get_sb_total;
 	tsm_screen_set_damage_cb;
+	tsm_vte_set_cell_size;
 } LIBTSM_4_5;

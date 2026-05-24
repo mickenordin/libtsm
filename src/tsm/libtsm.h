@@ -481,6 +481,10 @@ void tsm_vte_unref(struct tsm_vte *vte);
 void tsm_vte_set_osc_cb(struct tsm_vte *vte, tsm_vte_osc_cb osc_cb, void *osc_data);
 void tsm_vte_set_dcs_cb(struct tsm_vte *vte, tsm_vte_dcs_cb dcs_cb, void *dcs_data);
 void tsm_vte_set_clear_cb(struct tsm_vte *vte, tsm_vte_clear_cb clear_cb, void *clear_data);
+/* Pixel size of one character cell, used to answer pixel-geometry queries
+ * (XTSMGRAPHICS sixel geometry and CSI 14/16 t). */
+void tsm_vte_set_cell_size(struct tsm_vte *vte, unsigned int width,
+			   unsigned int height);
 void tsm_vte_set_mouse_cb(struct tsm_vte *vte, tsm_vte_mouse_cb mouse_cb, void *mouse_data);
 void tsm_vte_set_bell_cb(struct tsm_vte *vte, tsm_vte_bell_cb bell_cb, void *bell_data);
 void tsm_vte_set_led_cb(struct tsm_vte *vte, tsm_vte_led_cb led_cb, void *led_data);

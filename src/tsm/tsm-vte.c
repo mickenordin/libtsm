@@ -199,6 +199,12 @@ struct tsm_vte {
 	void *led_data;
 	unsigned int led_state;
 
+	/* pixel size of one character cell, set by the embedder; used to answer
+	 * pixel-geometry queries (XTSMGRAPHICS sixel geometry, CSI 14/16 t).
+	 * Zero until set. */
+	unsigned int cell_width;
+	unsigned int cell_height;
+
 	uint8_t (*custom_palette_storage)[3];
 	uint8_t (*palette)[3];
 	struct tsm_screen_attr def_attr;
@@ -1904,6 +1910,59 @@ static void csi_report_window_size(struct tsm_vte *vte)
 	vte_write(vte, buf, len);
 }
 
+/* total pixel size of the grid, derived from the embedder-supplied cell size */
+static void vte_pixel_size(struct tsm_vte *vte, unsigned int *pw, unsigned int *ph)
+{
+	*pw = tsm_screen_get_width(vte->con) * vte->cell_width;
+	*ph = tsm_screen_get_height(vte->con) * vte->cell_height;
+}
+
+/*
+ * XTSMGRAPHICS: CSI ? Pi ; Pa ; Pv S  (only the read forms are answered).
+ *   Pi=1 color registers, Pi=2 sixel graphics geometry.
+ *   Pa=1 read current, Pa=4 read maximum.
+ * Reply: CSI ? Pi ; 0 ; <value...> S  (status 0 = success). Answering this is
+ * what lets sixel-probing apps (e.g. brow6el) detect kmscon's sixel support;
+ * without it they assume no sixel and bail.
+ */
+static void csi_xtsmgraphics(struct tsm_vte *vte)
+{
+	char buf[64];
+	unsigned int pi = vte->csi_argv[0], pa = vte->csi_argv[1];
+	unsigned int pw, ph, len;
+
+	if (pa != 1 && pa != 4)
+		return;	/* set/reset are not supported; only answer reads */
+
+	if (pi == 1) {
+		/* number of available colour registers */
+		len = snprintf(buf, sizeof(buf), "\e[?1;0;256S");
+	} else if (pi == 2) {
+		/* maximum sixel image geometry = the whole grid in pixels */
+		vte_pixel_size(vte, &pw, &ph);
+		if (!pw || !ph)
+			return;	/* cell size unknown -> cannot answer meaningfully */
+		len = snprintf(buf, sizeof(buf), "\e[?2;0;%u;%uS", pw, ph);
+	} else {
+		return;
+	}
+
+	if (len >= sizeof(buf))
+		return;
+	vte_write(vte, buf, len);
+}
+
+SHL_EXPORT
+void tsm_vte_set_cell_size(struct tsm_vte *vte, unsigned int width,
+			   unsigned int height)
+{
+	if (!vte)
+		return;
+
+	vte->cell_width = width;
+	vte->cell_height = height;
+}
+
 static void do_csi(struct tsm_vte *vte, uint32_t data)
 {
 	int num, x, y, upper, lower;
@@ -2142,7 +2201,12 @@ static void do_csi(struct tsm_vte *vte, uint32_t data)
 		/* device status reports */
 		csi_dsr(vte);
 		break;
-	case 'S': /* SU */
+	case 'S': /* SU / XTSMGRAPHICS */
+		if (vte->csi_flags & CSI_WHAT) {
+			/* CSI ? Pi ; Pa ; Pv S -- graphics attribute query */
+			csi_xtsmgraphics(vte);
+			break;
+		}
 		/* scroll up */
 		num = vte->csi_argv[0];
 		if (num <= 0)
@@ -2156,11 +2220,30 @@ static void do_csi(struct tsm_vte *vte, uint32_t data)
 			num = 1;
 		tsm_screen_scroll_down(vte->con, num);
 		break;
-	case 't': /* ST */
-		if (vte->csi_argv[0] == 18 || vte->csi_argv[0] == 19)
+	case 't': /* window manipulation / reports */
+		if (vte->csi_argv[0] == 18 || vte->csi_argv[0] == 19) {
 			csi_report_window_size(vte);
-		else
+		} else if (vte->csi_argv[0] == 14 || vte->csi_argv[0] == 16) {
+			/* 14: text-area size in pixels -> CSI 4 ; h ; w t
+			 * 16: cell size in pixels      -> CSI 6 ; h ; w t */
+			char buf[64];
+			unsigned int pw, ph, len;
+
+			if (vte->csi_argv[0] == 14)
+				vte_pixel_size(vte, &pw, &ph);
+			else {
+				pw = vte->cell_width;
+				ph = vte->cell_height;
+			}
+			if (pw && ph) {
+				len = snprintf(buf, sizeof(buf), "\e[%u;%u;%ut",
+					       vte->csi_argv[0] == 14 ? 4 : 6, ph, pw);
+				if (len < sizeof(buf))
+					vte_write(vte, buf, len);
+			}
+		} else {
 			llog_debug(vte, "unhandled CSI t sequence %d", vte->csi_argv[0]);
+		}
 		break;
 	case 'b': /* Repeat last char */
 		num = vte->csi_argv[0];
