@@ -3510,6 +3510,15 @@ bool tsm_vte_handle_mouse(struct tsm_vte *vte, unsigned int cell_x,
 		if (vte->mouse_mode == TSM_VTE_MOUSE_MODE_X10)
 			modifiers = 0;
 
+		/* Wheel events use the 0x40 flag in the legacy encoding too;
+		 * without this they would be reported as bogus button presses
+		 * (e.g. tmux only enables SGR after a tracking mode, which in
+		 * this single-variable model leaves us in VT200 mode). */
+		if (button == TSM_MOUSE_BUTTON_WHEEL_UP)
+			button = 64;
+		else if (button == TSM_MOUSE_BUTTON_WHEEL_DOWN)
+			button = 65;
+
 		reply_flags = (button | modifiers) + 0x20;
 		snprintf((char*) &buffer, sizeof(buffer), "\e[M%c%c%c", reply_flags, cell_x, cell_y);
 
